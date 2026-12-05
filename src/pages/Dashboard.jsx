@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { apiFetch } from '../api/client';
 import './Dashboard.css';
 
 export default function Dashboard() {
@@ -25,14 +26,15 @@ export default function Dashboard() {
   });
 
   useEffect(() => {
-    if (!utilisateur) {
+    if (!utilisateur || !localStorage.getItem('token')) {
+      localStorage.removeItem('utilisateur');
       navigate('/compte');
       return;
     }
 
     const fetchMesRdv = async () => {
       try {
-        const response = await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/utilisateurs/${utilisateur.id}/reservations`);
+        const response = await apiFetch(`/api/utilisateurs/${utilisateur.id}/reservations`);
         if (response.ok) {
           const data = await response.json();
           setMesRdv(data);
@@ -54,9 +56,8 @@ export default function Dashboard() {
   const handleUpdateProfile = async (e) => {
     e.preventDefault();
     try {
-      const response = await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/utilisateurs/${utilisateur.id}`, {
+      const response = await apiFetch(`/api/utilisateurs/${utilisateur.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData)
       });
 
@@ -79,7 +80,7 @@ export default function Dashboard() {
   const handleAnnulerRdv = async (rdvId) => {
     if (window.confirm("Êtes-vous sûr de vouloir annuler ce rendez-vous ?")) {
       try {
-        const response = await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/reservations/${rdvId}`, {
+        const response = await apiFetch(`/api/reservations/${rdvId}`, {
           method: 'DELETE'
         });
 

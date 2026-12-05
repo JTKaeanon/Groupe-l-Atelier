@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useLocation, Link } from 'react-router-dom';
+import { apiFetch } from '../api/client';
 import './Reservation.css';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
@@ -40,8 +41,8 @@ export default function Reservation() {
     const fetchInitialData = async () => {
       try {
         const [resSalons, resPrestas] = await Promise.all([
-          fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/salons'),
-          fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/prestations')
+          apiFetch('/api/salons'),
+          apiFetch('/api/prestations')
         ]);
         const salonsData = await resSalons.json();
         const prestasData = await resPrestas.json();
@@ -59,7 +60,7 @@ export default function Reservation() {
         if (passedState.salonId) {
           const leSalon = salonsData.find(s => s.id === passedState.salonId);
           if (leSalon) {
-            const resDetail = await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/salons/${leSalon.slug}`);
+            const resDetail = await apiFetch(`/api/salons/${leSalon.slug}`);
             const salonDetail = await resDetail.json();
             setEmployesDuSalon(salonDetail.employes || []);
           }
@@ -79,7 +80,7 @@ export default function Reservation() {
     const leSalon = salons.find(s => s.id === salonId);
     if (leSalon) {
       try {
-        const res = await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/salons/${leSalon.slug}`);
+        const res = await apiFetch(`/api/salons/${leSalon.slug}`);
         const data = await res.json();
         setEmployesDuSalon(data.employes || []);
       } catch (error) {
@@ -114,14 +115,19 @@ export default function Reservation() {
     e.preventDefault();
     
     try {
-      const reponse = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/reservations', {
+      // L'identité vient du token (si connecté), plus du body
+      const reponse = await apiFetch('/api/reservations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...formData,
-          utilisateurId: utilisateurConnecte ? utilisateurConnecte.id : null 
-        })
+        body: JSON.stringify(formData)
       });
+
+      if (reponse.status === 409) {
+        const data = await reponse.json().catch(() => ({}));
+        if (window.confirm((data.erreur || "Un compte existe déjà avec cet email.") + "\n\nAller à la page de connexion ?")) {
+          window.location.href = '/compte';
+        }
+        return;
+      }
 
       if (!reponse.ok) throw new Error("Erreur lors de la réservation");
 
