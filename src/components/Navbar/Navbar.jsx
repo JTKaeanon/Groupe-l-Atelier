@@ -14,6 +14,7 @@ export default function Navbar() {
     }
   } catch (error) {
     console.error("Erreur de lecture de l'utilisateur, on nettoie la mémoire :", error);
+    localStorage.removeItem('token');
     localStorage.removeItem('utilisateur'); // On vide la mémoire corrompue
   }
 
@@ -21,6 +22,7 @@ export default function Navbar() {
   const closeMenu = () => setIsMenuOpen(false);
 
   const handleDeconnexion = () => {
+    localStorage.removeItem('token');
     localStorage.removeItem('utilisateur');
     window.location.href = '/';
   };

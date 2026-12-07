@@ -15,9 +15,11 @@ if (!process.env.JWT_SECRET) {
 }
 
 
+// SSL requis pour Neon (production), pas pour un PostgreSQL local
+const baseLocale = /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL || '');
 const pool = new Pool({ 
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: baseLocale ? false : { rejectUnauthorized: false }
 });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
@@ -440,7 +442,8 @@ app.get('/api/admin/reservations', auth, requireAdmin, async (req, res) => {
     //  Liste
     const reservations = await prisma.rendezVous.findMany({
       include: {
-        utilisateur: true,
+        // Jamais le mot de passe (même haché) dans une réponse API
+        utilisateur: { select: { id: true, nom: true, prenom: true, email: true, telephone: true } },
         prestation: true,
         employe: {
           include: { salon: true } 
