@@ -343,10 +343,86 @@ app.put('/api/utilisateurs/:id', auth, async (req, res) => {
 // ==========================================
 // C.R.U.D RENDEZ-VOUS
 // ==========================================
+// --- Helpers réservation ---
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const HEURE_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const JOURS_FR = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+
+// "2026-12-09" -> Date à minuit UTC (comme stocké jusqu'ici), ou null si invalide
+const lireDateRdv = (date) => {
+  if (typeof date !== 'string' || !DATE_REGEX.test(date)) return null;
+  const d = new Date(date);
+  // refuse aussi les dates impossibles (ex. 2026-02-31, que JS décalerait au 3 mars)
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== date ? null : d;
+};
+
+// Créneaux déjà occupés d'un coiffeur pour une date (pour griser les horaires côté front)
+app.get('/api/employes/:id/creneaux-pris', async (req, res) => {
+  try {
+    const employeId = parseInt(req.params.id);
+    const date = lireDateRdv(req.query.date);
+    if (!Number.isInteger(employeId) || !date) {
+      return res.status(400).json({ erreur: "Coiffeur ou date invalide." });
+    }
+    // Tous les statuts bloquent le créneau (comme la contrainte d'unicité en base)
+    const rdvs = await prisma.rendezVous.findMany({
+      where: { employeId, date_rdv: date },
+      select: { heure_rdv: true }
+    });
+    res.json(rdvs.map((r) => r.heure_rdv));
+  } catch (error) {
+    res.status(500).json({ erreur: "Impossible de récupérer les créneaux." });
+  }
+});
+
 app.post('/api/reservations', authFacultative, async (req, res) => {
   try {
     // L'identité vient du token, jamais du body
     const { date, heure, prestationId, employeId, nom, prenom, email, telephone } = req.body;
+
+    // --- Validation des données ---
+    const dateRdv = lireDateRdv(date);
+    const idPrestation = parseInt(prestationId);
+    const idEmploye = parseInt(employeId);
+    if (!dateRdv || typeof heure !== 'string' || !HEURE_REGEX.test(heure)
+        || !Number.isInteger(idPrestation) || !Number.isInteger(idEmploye)) {
+      return res.status(400).json({ erreur: "Données de réservation invalides." });
+    }
+
+    const aujourdhui = new Date();
+    aujourdhui.setUTCHours(0, 0, 0, 0);
+    if (dateRdv < aujourdhui) {
+      return res.status(400).json({ erreur: "La date ne peut pas être dans le passé." });
+    }
+
+    const employe = await prisma.employe.findUnique({
+      where: { id: idEmploye },
+      include: { horaires: true }
+    });
+    if (!employe) return res.status(400).json({ erreur: "Coiffeur introuvable." });
+
+    const prestationDuSalon = await prisma.prestation.findFirst({
+      where: { id: idPrestation, salons: { some: { id: employe.salonId } } }
+    });
+    if (!prestationDuSalon) {
+      return res.status(400).json({ erreur: "Cette prestation n'est pas proposée dans ce salon." });
+    }
+
+    const horaireDuJour = employe.horaires.find((h) => h.jour === JOURS_FR[dateRdv.getUTCDay()]);
+    if (!horaireDuJour || heure < horaireDuJour.heure_debut || heure >= horaireDuJour.heure_fin) {
+      return res.status(400).json({ erreur: "Ce créneau est en dehors des horaires du coiffeur." });
+    }
+
+    // --- Créneau déjà pris ? (contrôle avant de créer un éventuel compte invité) ---
+    const messageCreneauPris = "Ce créneau vient d'être réservé. Merci de choisir un autre horaire.";
+    const dejaPris = await prisma.rendezVous.findFirst({
+      where: { employeId: idEmploye, date_rdv: dateRdv, heure_rdv: heure }
+    });
+    if (dejaPris) {
+      return res.status(409).json({ code: 'CRENEAU_PRIS', erreur: messageCreneauPris });
+    }
+
+    // --- Identité du client ---
     let finalUtilisateurId = req.user ? req.user.id : null;
 
     if (!finalUtilisateurId) {
@@ -356,30 +432,40 @@ app.post('/api/reservations', authFacultative, async (req, res) => {
       }
       const userExistant = await prisma.utilisateur.findUnique({ where: { email: email } });
       if (userExistant) {
-        return res.status(409).json({ erreur: "Un compte existe déjà avec cet email. Connectez-vous pour réserver." });
-      } else {
-        // Mot de passe aléatoire que personne ne connaît
-        const fauxMotDePasse = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
-        const newUser = await prisma.utilisateur.create({
-          data: { nom, prenom, email, telephone: telephone || null, mot_de_passe: fauxMotDePasse, role: "CLIENT" }
+        return res.status(409).json({
+          code: 'COMPTE_EXISTANT',
+          erreur: "Un compte existe déjà avec cet email. Connectez-vous pour réserver."
         });
-        finalUtilisateurId = newUser.id;
       }
+      // Mot de passe aléatoire que personne ne connaît
+      const fauxMotDePasse = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+      const newUser = await prisma.utilisateur.create({
+        data: { nom, prenom, email, telephone: telephone || null, mot_de_passe: fauxMotDePasse, role: "CLIENT" }
+      });
+      finalUtilisateurId = newUser.id;
     }
 
     const nouveauRdv = await prisma.rendezVous.create({
       data: {
-        date_rdv: new Date(date),
+        date_rdv: dateRdv,
         heure_rdv: heure,
         statut: "A_VENIR",
         utilisateurId: finalUtilisateurId,
-        prestationId: parseInt(prestationId),
-        employeId: parseInt(employeId)
+        prestationId: idPrestation,
+        employeId: idEmploye
       }
     });
 
     res.status(201).json({ message: "Réservation confirmée avec succès !", rdv: nouveauRdv });
   } catch (error) {
+    // Deux clients ont validé en même temps : la contrainte d'unicité de la base a tranché
+    if (error.code === 'P2002') {
+      return res.status(409).json({
+        code: 'CRENEAU_PRIS',
+        erreur: "Ce créneau vient d'être réservé. Merci de choisir un autre horaire."
+      });
+    }
+    console.error("Erreur réservation :", error);
     res.status(500).json({ erreur: "Impossible de valider la réservation." });
   }
 });
