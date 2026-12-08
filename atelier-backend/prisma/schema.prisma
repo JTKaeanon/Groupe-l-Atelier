@@ -98,4 +98,7 @@ model RendezVous {
   
   employeId     Int
   employe       Employe     @relation(fields: [employeId], references: [id])
+
+  // Un coiffeur ne peut avoir qu'un seul RDV par date et par heure
+  @@unique([employeId, date_rdv, heure_rdv])
 }

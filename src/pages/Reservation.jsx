@@ -16,6 +16,8 @@ export default function Reservation() {
   const [employesDuSalon, setEmployesDuSalon] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [availableHours, setAvailableHours] = useState([]);
+  const [heuresPrises, setHeuresPrises] = useState([]);
+  const [rafraichirCreneaux, setRafraichirCreneaux] = useState(0);
 
   const [pourUnProche, setPourUnProche] = useState(false);
 
@@ -123,9 +125,25 @@ export default function Reservation() {
 
       if (reponse.status === 409) {
         const data = await reponse.json().catch(() => ({}));
+
+        // le créneau a été pris entre-temps : retour au choix de l'heure
+        if (data.code === 'CRENEAU_PRIS') {
+          alert(data.erreur || "Ce créneau vient d'être réservé. Merci d'en choisir un autre.");
+          setFormData(prev => ({ ...prev, heure: '' }));
+          setRafraichirCreneaux(n => n + 1);
+          setStep(4);
+          return;
+        }
+
         if (window.confirm((data.erreur || "Un compte existe déjà avec cet email.") + "\n\nAller à la page de connexion ?")) {
           window.location.href = '/compte';
         }
+        return;
+      }
+
+      if (reponse.status === 400) {
+        const data = await reponse.json().catch(() => ({}));
+        alert(data.erreur || "Les informations de réservation sont invalides.");
         return;
       }
 
@@ -187,6 +205,30 @@ export default function Reservation() {
       }
     }
   }, [formData.date, formData.employeId, employesDuSalon]);
+
+  // créneaux déjà réservés pour ce coiffeur à cette date
+  useEffect(() => {
+    if (!formData.date || !formData.employeId) {
+      setHeuresPrises([]);
+      return;
+    }
+    let annule = false;
+    const charger = async () => {
+      try {
+        const res = await apiFetch(`/api/employes/${formData.employeId}/creneaux-pris?date=${formData.date}`);
+        if (!res.ok) throw new Error('creneaux');
+        const data = await res.json();
+        if (annule) return;
+        setHeuresPrises(data);
+        // si l'heure choisie vient d'être prise par quelqu'un d'autre, on la retire
+        setFormData(prev => (data.includes(prev.heure) ? { ...prev, heure: '' } : prev));
+      } catch (error) {
+        if (!annule) setHeuresPrises([]);
+      }
+    };
+    charger();
+    return () => { annule = true; };
+  }, [formData.date, formData.employeId, rafraichirCreneaux]);
 
   useDocumentTitle('Prendre RDV');
 
@@ -357,7 +399,14 @@ export default function Reservation() {
                   <option value="">Choisir un horaire...</option>
                   
                   {availableHours.length > 0 ? (
-                    availableHours.map(h => <option key={h} value={h}>{h}</option>)
+                    availableHours.map(h => {
+                      const complet = heuresPrises.includes(h);
+                      return (
+                        <option key={h} value={h} disabled={complet}>
+                          {complet ? `${h} (complet)` : h}
+                        </option>
+                      );
+                    })
                   ) : (
                     formData.date && formData.employeId && <option value="" disabled>Aucun créneau disponible ce jour.</option>
                   )}
