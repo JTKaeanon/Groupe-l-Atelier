@@ -6,11 +6,20 @@ const { PrismaClient } = require('@prisma/client');
 const { Pool } = require('pg'); 
 const { PrismaPg } = require('@prisma/adapter-pg');
 const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+
+if (!process.env.JWT_SECRET) {
+  console.error('JWT_SECRET manquant dans les variables d\'environnement.');
+  process.exit(1);
+}
 
 
+// SSL requis pour Neon (production), pas pour un PostgreSQL local
+const baseLocale = /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL || '');
 const pool = new Pool({ 
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: baseLocale ? false : { rejectUnauthorized: false }
 });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
@@ -20,29 +29,47 @@ const app = express();
 app.use(cors()); 
 app.use(express.json());
 
-// --- MIDDLEWARE ADMIN ---
-const verifierAdmin = async (req, res, next) => {
+// --- MIDDLEWARES AUTH (JWT) ---
+const lireToken = (req) => {
+  const header = req.headers.authorization || '';
+  return header.startsWith('Bearer ') ? header.slice(7) : null;
+};
+
+// Exige un token valide -> req.user = { id, role }
+const auth = (req, res, next) => {
+  const token = lireToken(req);
+  if (!token) return res.status(401).json({ erreur: "Non authentifié." });
   try {
-    // récupère l'ID envoyé par Front-End 
-    const userId = req.headers['x-user-id']; 
-    
-    if (!userId) return res.status(401).json({ erreur: "Non autorisé. Identifiant manquant." });
-
-    // vérifie dans la BDD user existe et s'il est bien ADMIN
-    const user = await prisma.utilisateur.findUnique({
-      where: { id: parseInt(userId) }
-    });
-
-    if (!user || user.role !== 'ADMIN') {
-      return res.status(403).json({ erreur: "Accès refusé. Droits administrateur requis." });
-    }
-    
-    // Bon 
-    next(); 
-  } catch (error) {
-    res.status(500).json({ erreur: "Erreur lors de la vérification des droits." });
+    req.user = jwt.verify(token, process.env.JWT_SECRET);
+    next();
+  } catch {
+    res.status(401).json({ erreur: "Session invalide ou expirée. Reconnectez-vous." });
   }
 };
+
+// Token facultatif (réservation invité) : s'il est présent, il doit être valide
+const authFacultative = (req, res, next) => {
+  const token = lireToken(req);
+  if (!token) return next();
+  try {
+    req.user = jwt.verify(token, process.env.JWT_SECRET);
+    next();
+  } catch {
+    res.status(401).json({ erreur: "Session invalide ou expirée. Reconnectez-vous." });
+  }
+};
+
+// À placer APRES auth
+const requireAdmin = (req, res, next) => {
+  if (req.user?.role !== 'ADMIN') {
+    return res.status(403).json({ erreur: "Accès refusé. Droits administrateur requis." });
+  }
+  next();
+};
+
+// Le propriétaire de la ressource ou un admin
+const estProprietaireOuAdmin = (req, userId) =>
+  req.user.role === 'ADMIN' || req.user.id === userId;
 
 
 // ==========================================
@@ -82,7 +109,7 @@ app.get('/api/salons/:slug', async (req, res) => {
   }
 });
 
-app.post('/api/salons', async (req, res) => {
+app.post('/api/salons', auth, requireAdmin, async (req, res) => {
   try {
     const nouveau = await prisma.salon.create({ data: req.body });
     res.status(201).json(nouveau);
@@ -91,7 +118,7 @@ app.post('/api/salons', async (req, res) => {
   }
 });
 
-app.put('/api/salons/:id', async (req, res) => {
+app.put('/api/salons/:id', auth, requireAdmin, async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { id: _, ...donneesAUpdate } = req.body; 
@@ -105,7 +132,7 @@ app.put('/api/salons/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/salons/:id', async (req, res) => {
+app.delete('/api/salons/:id', auth, requireAdmin, async (req, res) => {
   try {
     await prisma.salon.delete({ where: { id: parseInt(req.params.id) } });
     res.json({ message: "Salon supprimé" });
@@ -130,7 +157,7 @@ app.get('/api/prestations', async (req, res) => {
 });
 
 
-app.post('/api/prestations', async (req, res) => {
+app.post('/api/prestations', auth, requireAdmin, async (req, res) => {
   try {
     const { nom, description, prix, duree, salonIds } = req.body;
     const nouvellePrestation = await prisma.prestation.create({
@@ -152,7 +179,7 @@ app.post('/api/prestations', async (req, res) => {
 });
 
 // case coché
-app.put('/api/prestations/:id', async (req, res) => {
+app.put('/api/prestations/:id', auth, requireAdmin, async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { nom, description, prix, duree, salonIds } = req.body;
@@ -181,7 +208,7 @@ app.put('/api/prestations/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/prestations/:id', async (req, res) => {
+app.delete('/api/prestations/:id', auth, requireAdmin, async (req, res) => {
   try {
     await prisma.prestation.delete({ where: { id: parseInt(req.params.id) } });
     res.json({ message: "Prestation supprimée avec succès." });
@@ -204,7 +231,7 @@ app.get('/api/employes', async (req, res) => {
   }
 });
 
-app.post('/api/employes', async (req, res) => {
+app.post('/api/employes', auth, requireAdmin, async (req, res) => {
   try {
     const { nom, role, salonId } = req.body;
     const nouveau = await prisma.employe.create({
@@ -216,7 +243,7 @@ app.post('/api/employes', async (req, res) => {
   }
 });
 
-app.post('/api/horaires', async (req, res) => {
+app.post('/api/horaires', auth, requireAdmin, async (req, res) => {
   try {
     const { jour, heure_debut, heure_fin, employeId } = req.body;
     const nouvelHoraire = await prisma.horaire.create({
@@ -228,9 +255,13 @@ app.post('/api/horaires', async (req, res) => {
   }
 });
 
-app.delete('/api/horaires/:id', async (req, res) => {
-  await prisma.horaire.delete({ where: { id: parseInt(req.params.id) } });
-  res.json({ message: "Créneau supprimé" });
+app.delete('/api/horaires/:id', auth, requireAdmin, async (req, res) => {
+  try {
+    await prisma.horaire.delete({ where: { id: parseInt(req.params.id) } });
+    res.json({ message: "Créneau supprimé" });
+  } catch (error) {
+    res.status(500).json({ erreur: "Impossible de supprimer ce créneau." });
+  }
 });
 
 // ==========================================
@@ -262,14 +293,24 @@ app.post('/api/inscription', async (req, res) => {
 app.post('/api/connexion', async (req, res) => {
   try {
     const { email, mot_de_passe } = req.body;
+    if (typeof email !== 'string' || typeof mot_de_passe !== 'string') {
+      return res.status(400).json({ erreur: "Email et mot de passe requis." });
+    }
     const utilisateur = await prisma.utilisateur.findUnique({ where: { email: email } });
     if (!utilisateur) return res.status(401).json({ erreur: "Email ou mot de passe incorrect." });
 
     const motDePasseValide = await bcrypt.compare(mot_de_passe, utilisateur.mot_de_passe);
     if (!motDePasseValide) return res.status(401).json({ erreur: "Email ou mot de passe incorrect." });
 
+    const token = jwt.sign(
+      { id: utilisateur.id, role: utilisateur.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
     res.json({
       message: "Connexion réussie !",
+      token,
       utilisateur: { id: utilisateur.id, nom: utilisateur.nom, prenom: utilisateur.prenom, email: utilisateur.email, role: utilisateur.role }
     });
   } catch (error) {
@@ -277,9 +318,12 @@ app.post('/api/connexion', async (req, res) => {
   }
 });
 
-app.put('/api/utilisateurs/:id', async (req, res) => {
+app.put('/api/utilisateurs/:id', auth, async (req, res) => {
   try {
     const userId = parseInt(req.params.id);
+    if (!estProprietaireOuAdmin(req, userId)) {
+      return res.status(403).json({ erreur: "Accès refusé." });
+    }
     const { nom, prenom, email, telephone } = req.body;
 
     const utilisateurMisAJour = await prisma.utilisateur.update({
@@ -299,17 +343,23 @@ app.put('/api/utilisateurs/:id', async (req, res) => {
 // ==========================================
 // C.R.U.D RENDEZ-VOUS
 // ==========================================
-app.post('/api/reservations', async (req, res) => {
+app.post('/api/reservations', authFacultative, async (req, res) => {
   try {
-    const { date, heure, prestationId, employeId, utilisateurId, nom, prenom, email, telephone } = req.body;
-    let finalUtilisateurId = utilisateurId;
+    // L'identité vient du token, jamais du body
+    const { date, heure, prestationId, employeId, nom, prenom, email, telephone } = req.body;
+    let finalUtilisateurId = req.user ? req.user.id : null;
 
     if (!finalUtilisateurId) {
-      let userExistant = await prisma.utilisateur.findUnique({ where: { email: email } });
+      // Réservation invité
+      if (!nom || !prenom || !email) {
+        return res.status(400).json({ erreur: "Nom, prénom et email sont requis." });
+      }
+      const userExistant = await prisma.utilisateur.findUnique({ where: { email: email } });
       if (userExistant) {
-        finalUtilisateurId = userExistant.id;
+        return res.status(409).json({ erreur: "Un compte existe déjà avec cet email. Connectez-vous pour réserver." });
       } else {
-        const fauxMotDePasse = await bcrypt.hash("invite1234", 10); 
+        // Mot de passe aléatoire que personne ne connaît
+        const fauxMotDePasse = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
         const newUser = await prisma.utilisateur.create({
           data: { nom, prenom, email, telephone: telephone || null, mot_de_passe: fauxMotDePasse, role: "CLIENT" }
         });
@@ -334,9 +384,12 @@ app.post('/api/reservations', async (req, res) => {
   }
 });
 
-app.get('/api/utilisateurs/:id/reservations', async (req, res) => {
+app.get('/api/utilisateurs/:id/reservations', auth, async (req, res) => {
   try {
     const userId = parseInt(req.params.id);
+    if (!estProprietaireOuAdmin(req, userId)) {
+      return res.status(403).json({ erreur: "Accès refusé." });
+    }
     const mesRdv = await prisma.rendezVous.findMany({
       where: { utilisateurId: userId },
       include: { prestation: true, employe: { include: { salon: true } } },
@@ -348,9 +401,14 @@ app.get('/api/utilisateurs/:id/reservations', async (req, res) => {
   }
 });
 
-app.delete('/api/reservations/:id', async (req, res) => {
+app.delete('/api/reservations/:id', auth, async (req, res) => {
   try {
     const rdvId = parseInt(req.params.id);
+    const rdv = await prisma.rendezVous.findUnique({ where: { id: rdvId } });
+    if (!rdv) return res.status(404).json({ erreur: "Rendez-vous introuvable." });
+    if (!estProprietaireOuAdmin(req, rdv.utilisateurId)) {
+      return res.status(403).json({ erreur: "Accès refusé." });
+    }
     await prisma.rendezVous.delete({
       where: { id: rdvId }
     });
@@ -363,7 +421,7 @@ app.delete('/api/reservations/:id', async (req, res) => {
 
 
 // RDV pour les coiffeurs (Panneau Admin)
-app.get('/api/admin/reservations', verifierAdmin, async (req, res) => {
+app.get('/api/admin/reservations', auth, requireAdmin, async (req, res) => {
   try {
     // Aujourd'hui, à 00h00 pile
     const aujourdHui = new Date();
@@ -384,7 +442,8 @@ app.get('/api/admin/reservations', verifierAdmin, async (req, res) => {
     //  Liste
     const reservations = await prisma.rendezVous.findMany({
       include: {
-        utilisateur: true,
+        // Jamais le mot de passe (même haché) dans une réponse API
+        utilisateur: { select: { id: true, nom: true, prenom: true, email: true, telephone: true } },
         prestation: true,
         employe: {
           include: { salon: true } 
@@ -402,7 +461,7 @@ app.get('/api/admin/reservations', verifierAdmin, async (req, res) => {
 // ==========================================
 // INIT SERVEUR
 // ==========================================
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(` Serveur démarré avec succès sur http://localhost:${PORT}`);
 });

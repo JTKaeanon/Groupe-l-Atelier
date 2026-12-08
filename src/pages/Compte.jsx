@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import './Compte.css';
+import { API_URL } from '../api/client';
 
 export default function Compte() {
   useDocumentTitle('Connexion | Groupe l\'Atelier');
@@ -22,7 +23,7 @@ export default function Compte() {
     setMessage({ type: '', texte: '' });
 
     try {
-      const reponse = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/connexion', {
+      const reponse = await fetch(`${API_URL}/api/connexion`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -37,10 +38,11 @@ export default function Compte() {
       }
 
       // save user dans nav
+      localStorage.setItem('token', data.token);
       localStorage.setItem('utilisateur', JSON.stringify(data.utilisateur));
 
       // reload navbar
-      window.location.href = '/'; 
+      window.location.href = '/';
 
     } catch (erreur) {
       setMessage({ type: 'error', texte: erreur.message });
@@ -49,7 +51,7 @@ export default function Compte() {
 
   return (
     <div className="compte-container">
-      
+
       <div className="compte-header">
         <h1 className="compte-title">Connexion</h1>
         <p className="compte-subtitle">Accédez à votre espace client l'Atelier.</p>

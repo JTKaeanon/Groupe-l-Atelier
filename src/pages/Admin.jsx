@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { apiFetch } from '../api/client';
 import './Admin.css';
 
 export default function Admin() {
@@ -27,29 +28,31 @@ export default function Admin() {
 
   useEffect(() => {
     const storedUser = JSON.parse(localStorage.getItem('utilisateur'));
-    if (!storedUser || storedUser.role !== 'ADMIN') {
-      navigate('/');
+    if (!storedUser || storedUser.role !== 'ADMIN' || !localStorage.getItem('token')) {
+      navigate('/compte');
     } else {
       fetchData();
     }
   }, [navigate]);
 
+  // écriture protégée : prévient l'admin si l'API refuse
+  const envoyer = async (path, options) => {
+    const res = await apiFetch(path, options);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.erreur || "L'opération a échoué.");
+    }
+    return res;
+  };
+
   const fetchData = async () => {
     try {
-      // user connecté
-      const user = JSON.parse(localStorage.getItem('utilisateur'));
-
-      const resP = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/prestations', { cache: 'no-store' });
-      const resS = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/salons', { cache: 'no-store' });
-      const resE = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/employes', { cache: 'no-store' });
+      const resP = await apiFetch('/api/prestations', { cache: 'no-store' });
+      const resS = await apiFetch('/api/salons', { cache: 'no-store' });
+      const resE = await apiFetch('/api/employes', { cache: 'no-store' });
 
       // autorisation
-      const resR = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/admin/reservations', {
-        method: 'GET',
-        headers: {
-          'x-user-id': user ? user.id : ''
-        }
-      });
+      const resR = await apiFetch('/api/admin/reservations');
 
       if (resP.ok) setPrestations(await resP.json());
       if (resS.ok) setSalons(await resS.json());
@@ -63,9 +66,9 @@ export default function Admin() {
   // actions prestation
   const handlePrestaSubmit = async (e) => {
     e.preventDefault();
-    const url = isEditingPresta ? `https://groupe-atelier-devoir-bilan.onrender.com/api/prestations/${formPresta.id}` : 'https://groupe-atelier-devoir-bilan.onrender.com/api/prestations';
+    const url = isEditingPresta ? `/api/prestations/${formPresta.id}` : '/api/prestations';
     const method = isEditingPresta ? 'PUT' : 'POST';
-    await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formPresta) });
+    await envoyer(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formPresta) });
     setFormPresta({ id: null, nom: '', description: '', prix: '', duree: '', salonIds: [] });
     setIsEditingPresta(false);
     fetchData();
@@ -73,7 +76,7 @@ export default function Admin() {
 
   const handlePrestaDelete = async (id) => {
     if (window.confirm("Supprimer ?")) {
-      await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/prestations/${id}`, { method: 'DELETE' });
+      await envoyer(`/api/prestations/${id}`, { method: 'DELETE' });
       fetchData();
     }
   };
@@ -81,10 +84,10 @@ export default function Admin() {
   // actions salon
   const handleSalonSubmit = async (e) => {
     e.preventDefault();
-    const url = isEditingSalon ? `https://groupe-atelier-devoir-bilan.onrender.com/api/salons/${formSalon.id}` : 'https://groupe-atelier-devoir-bilan.onrender.com/api/salons';
+    const url = isEditingSalon ? `/api/salons/${formSalon.id}` : '/api/salons';
     const method = isEditingSalon ? 'PUT' : 'POST';
     const { id, ...donnees } = formSalon;
-    await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(donnees) });
+    await envoyer(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(donnees) });
 
     // reset complet
     setFormSalon({ id: null, nom: '', adresse: '', telephone: '', image: '', presentationImage: '', slug: '', description: '', horaires: '' });
@@ -94,7 +97,7 @@ export default function Admin() {
 
   const handleSalonDelete = async (id) => {
     if (window.confirm("Supprimer le salon ?")) {
-      await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/salons/${id}`, { method: 'DELETE' });
+      await envoyer(`/api/salons/${id}`, { method: 'DELETE' });
       fetchData();
     }
   };
@@ -110,19 +113,19 @@ export default function Admin() {
   // actions staff planning
   const handleAddStaff = async (e) => {
     e.preventDefault();
-    await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/employes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formStaff) });
+    await envoyer('/api/employes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formStaff) });
     setFormStaff({ nom: '', role: 'Coiffeur', salonId: '' });
     fetchData();
   };
 
   const handleAddHoraire = async (e) => {
     e.preventDefault();
-    await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/horaires', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formHoraire) });
+    await envoyer('/api/horaires', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formHoraire) });
     fetchData();
   };
 
   const deleteHoraire = async (id) => {
-    await fetch(`https://groupe-atelier-devoir-bilan.onrender.com/api/horaires/${id}`, { method: 'DELETE' });
+    await envoyer(`/api/horaires/${id}`, { method: 'DELETE' });
     fetchData();
   };
 

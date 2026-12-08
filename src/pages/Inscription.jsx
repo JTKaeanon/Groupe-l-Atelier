@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import './Inscription.css';
+import { API_URL } from '../api/client';
 
 export default function Inscription() {
   useDocumentTitle('Créer un compte | Groupe l\'Atelier');
@@ -26,7 +27,7 @@ export default function Inscription() {
     setMessage({ type: '', texte: '' });
 
     try {
-      const reponse = await fetch('https://groupe-atelier-devoir-bilan.onrender.com/api/inscription', {
+      const reponse = await fetch(`${API_URL}/api/inscription`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
